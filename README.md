@@ -2,9 +2,9 @@
 
 <img src="docs/assets/logo.png" width="128" alt="AEmulator logo"/>
 
-# AEmulator
+# AEmulator Evo
 
-*Based on the original [SENSES emulator](https://github.com/Istratii-tech/SENSES)*
+*Actively developed fork of [uxazu/aemulator](https://github.com/uxazu/aemulator) (based on the original [SENSES emulator](https://github.com/Istratii-tech/SENSES))*
 
 **Run classic Android firmware — HTC Sense, TouchWiz, MIUI, AOSP — on a modern phone. No root, no PC.**
 
@@ -60,9 +60,9 @@ On Android 2.3–4.4 each guest process runs under a patched user-mode QEMU; on 
 You need JDK 17, Android SDK 36 and NDK r28. Native guest parts are built with the scripts in `native/*/build.sh`.
 
 ```bash
-git clone https://github.com/uxazu/aemulator.git
-cd aemulator
-./gradlew assembleRelease
+git clone https://github.com/japNslow/AEmulator.git
+cd AEmulator
+./gradlew assembleStandardDebug
 ```
 
 ## 🙏 Credits
