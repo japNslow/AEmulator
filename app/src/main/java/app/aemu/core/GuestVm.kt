@@ -68,8 +68,9 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         private set
     @Volatile var failure: String? = null
         private set
+    private val is64Guest: Boolean get() = img.abi == "arm64-v8a"
     @Volatile var surface: Surface? = null
-        set(v) { field = v; if (engine == Engine.KK) GlBridge.surface(v) else if (engine == Engine.N64 && kernel.gpuBridge64) GlHost.surface(v) }
+        set(v) { field = v; if (engine == Engine.KK) GlBridge.surface(v) else if (engine == Engine.N64 && is64Guest && kernel.gpuBridge64) GlHost.surface(v) }
 
     private val lines = CopyOnWriteArrayList<String>()
     private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
@@ -241,7 +242,7 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         if (!File(paths.root, "system/framework").isDirectory) error("firmware tree missing")
         val qemu = paths.nativeBin(if (engine == Engine.N64) kernel.runner else engine.qemu)
         if (!qemu.canExecute()) error("translator ${qemu.name} is not executable")
-        if (engine == Engine.N64) log("· kernel ${kernel.tag} (${kernel.runner})")
+        if (engine == Engine.N64) log("· kernel ${kernel.tag} (${kernel.runner}${if (is64Guest) "" else ", 32-bit guest via qemu-arm"})")
         // the guest's SwiftShader (legacy, reads SwiftShader.ini from the process's directory, this one) finds one core
         // on Android and draws every frame in a single thread: MIUI 8 at 1080×1920 flipped pages at 19 fps, 59 with 8.
         // Every N64 kernel ships that build (n64-gl), and the guest's services and apps all run in this directory
@@ -277,7 +278,7 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         }
         var glBridge = false
         var glInfo = ""
-        if (engine == Engine.N64 && kernel.gpuBridge64 && s.gpu && File(paths.root, "${kernel.eglDir}/libGLES_aemu.so").isFile) {
+        if (engine == Engine.N64 && is64Guest && kernel.gpuBridge64 && s.gpu && File(paths.root, "${kernel.eglDir}/libGLES_aemu.so").isFile) {
             val r = GlHost.start(paths.socket("aemu_gl").absolutePath)
             log("GPU bridge: $r")
             glBridge = r.startsWith("ok"); glInfo = r
@@ -733,7 +734,8 @@ class GuestVm(val ctx: Context, val img: GuestImage) {
         }
         if (engine == Engine.N64) kernel.ownLibDirs[svc.argv.first().removePrefix("/").replace('/', '#')]?.let { dir ->
             // (several directories: "a:b", searched in that order)
-            val dirs = dir.split(':').filter { File(paths.root, it).isDirectory }
+            val extraVndk = if (!is64Guest) listOfNotNull(kernel.ownVndkDir) else emptyList()
+            val dirs = (dir.split(':') + extraVndk).distinct().filter { File(paths.root, it).isDirectory }
             if (dirs.isNotEmpty()) extra["AEMU64_LIBPATH"] = dirs.joinToString(":") { "/$it" }
         }
         spawn(svc.name, guestRunner.cmdline(argv, props), guestRunner.env(extra))

@@ -90,6 +90,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Terminal
@@ -671,6 +672,7 @@ class VmActivity : ComponentActivity() {
     @Composable
     private fun Overlay() {
         var showLog by remember { mutableStateOf(false) }
+        var showInspector by remember { mutableStateOf(false) }
         var showTerm by remember { mutableStateOf(false) }
         var menu by remember { mutableStateOf(false) }
         var dialog by remember { mutableStateOf(Dlg.NONE) }
@@ -692,10 +694,10 @@ class VmActivity : ComponentActivity() {
             led?.takeIf { it.lit && showLed }?.let { LedIndicator(it, Modifier.align(Alignment.TopCenter)) }
             // карточка загрузки
             AnimatedVisibility(
-                visible = state != GuestVm.State.RUNNING && !showLog && !(drawing && state == GuestVm.State.BOOTING),
+                visible = state != GuestVm.State.RUNNING && !showLog && !showInspector && !(drawing && state == GuestVm.State.BOOTING),
                 enter = fadeIn(), exit = fadeOut(),
                 modifier = Modifier.align(Alignment.Center),
-            ) { BootCard(seconds) }
+            ) { BootCard(seconds, onInspect = { showInspector = true }) }
 
             if (drawing && state == GuestVm.State.BOOTING && !showLog && vm.screenUpAt == 0L) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
@@ -708,16 +710,19 @@ class VmActivity : ComponentActivity() {
                 }
             }
 
-            // журнал
+            // журнал и live crash inspector
             AnimatedVisibility(visible = showLog, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
                 LogPanel(onClose = { showLog = false })
+            }
+            AnimatedVisibility(visible = showInspector, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+                CrashInspectorPanel(vm, logLines, onClose = { showInspector = false })
             }
             AnimatedVisibility(visible = showTerm, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
                 TerminalPanel(onClose = { showTerm = false })
             }
 
             // top menu button (hidden while the log is open so it does not cover the log toolbar); drag to move it
-            if (!showLog && !showTerm) Box(Modifier.align(Alignment.TopEnd).displayCutoutPadding().statusBarsPadding().padding(8.dp)
+            if (!showLog && !showTerm && !showInspector) Box(Modifier.align(Alignment.TopEnd).displayCutoutPadding().statusBarsPadding().padding(8.dp)
                 .offset { IntOffset(menuOffset.x.roundToInt(), menuOffset.y.roundToInt()) }
                 .pointerInput(Unit) {
                     detectDragGestures(onDragEnd = { saveMenuOffset() }) { ch, d -> ch.consume(); menuOffset = clamp(menuOffset + d) }
@@ -726,6 +731,8 @@ class VmActivity : ComponentActivity() {
                     Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.menu))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Crash Inspector") }, leadingIcon = { Icon(Icons.Rounded.BugReport, null) },
+                        onClick = { menu = false; showInspector = true })
                     DropdownMenuItem(text = { Text(stringResource(R.string.log)) }, leadingIcon = { Icon(Icons.Rounded.Terminal, null) },
                         onClick = { menu = false; showLog = true })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_terminal)) }, leadingIcon = { Icon(Icons.Rounded.Code, null) },
@@ -929,7 +936,7 @@ class VmActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun BootCard(seconds: Long) {
+    private fun BootCard(seconds: Long, onInspect: () -> Unit) {
         Card(
             modifier = Modifier.widthIn(max = 360.dp).padding(24.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
@@ -937,13 +944,28 @@ class VmActivity : ComponentActivity() {
             shape = MaterialTheme.shapes.extraLarge,
         ) {
             Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                    Text("AEmulator Evo · ${vm.img.engineBadge}", style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                }
+                Spacer(Modifier.height(10.dp))
                 if (state == GuestVm.State.FAILED) {
+                    val quickReport = remember(vm.failure, logLines.size) {
+                        app.aemu.core.CrashInspector.inspect(vm.paths, vm.img, vm.failure, logLines.toList())
+                    }
                     Text(stringResource(R.string.failed_start), style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(8.dp))
                     Text(vm.failure ?: "", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    quickReport.issues.firstOrNull { !it.title.startsWith("VM stopped:") }?.let { top ->
+                        Spacer(Modifier.height(6.dp))
+                        Text("${top.title}: ${top.detail}", style = MaterialTheme.typography.bodySmall,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { stopVm() }) { Text(stringResource(R.string.close)) }
+                        OutlinedButton(onClick = onInspect) { Text("Inspector") }
                         Button(onClick = { thread { vm.stop(); vm.boot() } }) { Text(stringResource(R.string.retry)) }
                     }
                 } else {

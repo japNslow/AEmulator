@@ -124,6 +124,8 @@ class TreeFixer(
         makeDevNodes()
         rootLinks()
         fixApex()
+        installHost64Shim()
+        parkConflictingVendorInit()
         bpfMapNotes()
         aconfigStorage()
         kernelPolicyUnread()
@@ -133,7 +135,7 @@ class TreeFixer(
         caCerts()
         audioPolicy()
         qtaguid()
-        if (engine == Engine.N64 && kernel.webView64) for (dir in listOf("product/app", "system/app", "system/product/app", "system_ext/app"))
+        if (engine == Engine.N64 && img.abi == "arm64-v8a" && kernel.webView64) for (dir in listOf("product/app", "system/app", "system/product/app", "system_ext/app"))
             File(root, dir).listFiles().orEmpty().filter { it.isDirectory && it.name.contains("webview", true) }
                 .flatMap { it.listFiles().orEmpty().filter { f -> f.isFile && f.name.endsWith(".apk") } }
                 .forEach { WebView64.prefer64(it, log) }
@@ -143,6 +145,128 @@ class TreeFixer(
         keyLayout()
         for (n in LOGS) File(root, "dev/log/$n").let { if (!it.isFile) { it.parentFile?.mkdirs(); it.createNewFile() } }
         makeFb()
+    }
+
+    /**
+     * 32-bit Android 8+ firmware (e.g. Redmi 9A) has no /system/bin/linker64 or /system/lib64, so N64's 64-bit
+     * engine HALs (power, composer, allocator, audio…) exit 127. Borrow the host phone's read-only 64-bit linker64
+     * and Bionic/LL-NDK base into the guest's empty 64-bit paths (never touches real 64-bit firmware).
+     */
+    private fun installHost64Shim() {
+        if (engine != Engine.N64 || img.abi == "arm64-v8a") return
+        val marker = File(root, "dev/.aemu-host64")
+        val guestLinker = File(root, "system/bin/linker64")
+        if ((guestLinker.exists() || isLink(guestLinker)) && !marker.isFile) return
+        val hostLinker = listOf("/system/bin/linker64", "/apex/com.android.runtime/bin/linker64")
+            .map(::File).firstOrNull { it.isFile && it.canRead() } ?: return
+        var copied = 0
+        fun mirror(src: File, dst: File, exec: Boolean = false) {
+            if (!src.isFile || !src.canRead()) return
+            if (dst.isFile && !isLink(dst) && dst.length() == src.length()) return
+            runCatching {
+                dst.parentFile?.mkdirs()
+                if (isLink(dst)) Os.remove(dst.absolutePath)
+                src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                dst.setReadable(true, false)
+                if (exec) dst.setExecutable(true, false)
+                copied++
+            }
+        }
+        mirror(hostLinker, guestLinker, exec = true)
+        if (File(root, "apex/com.android.runtime").isDirectory) {
+            mirror(hostLinker, File(root, "apex/com.android.runtime/bin/linker64"), exec = true)
+        }
+        val bionic = listOf("libc.so", "libm.so", "libdl.so", "libdl_android.so", "ld-android.so")
+        val llndk = listOf("liblog.so", "libsync.so", "libz.so", "libvndksupport.so", "libnativewindow.so")
+        val vndkDir = kernel.ownVndkDir?.let { File(root, it) }?.takeIf { it.isDirectory }
+        for (name in bionic + llndk) {
+            val src = listOf("/system/lib64/$name", "/apex/com.android.runtime/lib64/bionic/$name")
+                .map(::File).firstOrNull { it.isFile && it.canRead() } ?: continue
+            mirror(src, File(root, "system/lib64/$name"))
+            if (name in bionic && File(root, "apex/com.android.runtime").isDirectory) {
+                mirror(src, File(root, "apex/com.android.runtime/lib64/bionic/$name"))
+            }
+            if (vndkDir != null && !File(vndkDir, name).exists()) mirror(src, File(vndkDir, name))
+        }
+        if (copied > 0 || guestLinker.isFile) {
+            runCatching { marker.parentFile?.mkdirs(); marker.writeText("1\n") }
+            if (copied > 0) log("host64 shim: installed $copied host 64-bit runtime files for N64 HALs")
+        }
+        installHost64HealthHal()
+    }
+
+    /** Unpack the engine's 64-bit goldfish health@2.0 HAL + VINTF fragment for 32-bit Android 8+ guests whose vendor health HAL crashes under qemu-arm. */
+    private fun installHost64HealthHal() {
+        val gsi = kernel.gsiAssets
+        val items = runCatching { EngineAssets.list(ctx, gsi) }.getOrNull().orEmpty()
+            .filter { "health" in it }
+        if (items.isEmpty()) return
+        var n = 0
+        for (name in items) {
+            val dst = File(root, name.replace('#', '/'))
+            val asset = "$gsi/$name"
+            val sz = runCatching { EngineAssets.size(ctx, asset) }.getOrDefault(-1L)
+            if (dst.isFile && sz >= 0 && dst.length() == sz) continue
+            runCatching {
+                dst.parentFile?.mkdirs()
+                if (isLink(dst)) Os.remove(dst.absolutePath)
+                EngineAssets.open(ctx, asset).use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                dst.setReadable(true, false)
+                if ("#bin#" in name) dst.setExecutable(true, false)
+                n++
+            }
+        }
+        for (lib in listOf("libc++.so", "libhidlbase.so", "libbase.so", "libcutils.so", "libutils.so")) {
+            val hostLib = File("/system/lib64/$lib")
+            val dstLib = File(root, "vendor/lib64/aemu-health/$lib")
+            if (hostLib.isFile && hostLib.canRead() && (!dstLib.isFile || dstLib.length() != hostLib.length())) runCatching {
+                dstLib.parentFile?.mkdirs()
+                hostLib.inputStream().use { i -> dstLib.outputStream().use { o -> i.copyTo(o) } }
+                dstLib.setReadable(true, false)
+                n++
+            }
+        }
+        val frag = File(root, "vendor/etc/vintf/manifest/aemu-health.xml")
+        if (!frag.isFile) runCatching {
+            frag.parentFile?.mkdirs()
+            frag.writeText("<manifest version=\"1.0\" type=\"device\">\n<hal format=\"hidl\"><name>android.hardware.health</name><transport>hwbinder</transport><version>2.0</version><interface><name>IHealth</name><instance>default</instance></interface></hal>\n</manifest>\n")
+        }
+        val initDir = File(root, "vendor/etc/init")
+        val parked = File(root, "system/.aemu-parked").apply { mkdirs() }
+        initDir.listFiles().orEmpty().filter { it.isFile && "health" in it.name && "goldfish" !in it.name && it.name.endsWith(".rc") }.forEach { f ->
+            val dst = File(parked, "vendor#etc#init#${f.name}"); dst.delete()
+            if (f.renameTo(dst)) log("${f.name}: set aside (replaced by goldfish health@2.0)")
+        }
+        if (n > 0) log("host64 shim: installed goldfish health@2.0 HAL ($n files)")
+    }
+
+    /**
+     * Vendor init scripts (e.g. MediaTek's vendor.mediatek.hardware.mtkpower@1.0-service.rc) often reuse the exact
+     * same service name ("power-hal-1-0") as the engine's own HAL .rc and overwrite it in InitPlan. Park any
+     * non-engine vendor init .rc file that declares a service name owned by an engine .rc.
+     */
+    private fun parkConflictingVendorInit() {
+        if (engine != Engine.N64) return
+        val initDir = File(root, "vendor/etc/init").takeIf { it.isDirectory } ?: return
+        val engineRcs = listOf("engines/n64-${kernel.tag}", kernel.gsiAssets)
+            .flatMap { runCatching { EngineAssets.list(ctx, it) }.getOrNull().orEmpty().asList() }
+            .filter { it.startsWith("vendor#etc#init#") && it.endsWith(".rc") }
+            .map { it.substringAfter("vendor#etc#init#") }.toSet()
+        if (engineRcs.isEmpty()) return
+        val reSvc = Regex("""^\s*service\s+(\S+)""")
+        val owned = engineRcs.flatMap { name ->
+            File(initDir, name).takeIf { it.isFile }?.runCatching { readLines() }?.getOrNull().orEmpty()
+                .mapNotNull { reSvc.find(it)?.groupValues?.get(1) }
+        }.toSet()
+        if (owned.isEmpty()) return
+        val parked = File(root, "system/.aemu-parked").apply { mkdirs() }
+        initDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".rc") && it.name !in engineRcs }.forEach { f ->
+            val conflict = runCatching { f.readLines() }.getOrNull().orEmpty()
+                .mapNotNull { reSvc.find(it)?.groupValues?.get(1) }.firstOrNull { it in owned } ?: return@forEach
+            val dst = File(parked, "vendor#etc#init#${f.name}")
+            dst.delete()
+            if (f.renameTo(dst)) log("${f.name}: set aside (conflicts with engine service $conflict)")
+        }
     }
 
     /**

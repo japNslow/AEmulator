@@ -49,10 +49,19 @@ enum class Engine(
 
     companion object {
         /**
-         * KK — универсальный: GL-мост в приложении (быстрее) и полный GLES 1/2/3, работает и с 2.3.
-         * GB остаётся запасным (выбирается в настройках образа).
+         * Выбор движка: сначала смотрим на версию Android, потом на разрядность.
+         * - Android 8.0+ (API 26+, Treble/APEX): всегда N64 (64-бит нативно, 32-бит через встроенный qemu-arm).
+         * - Android 5.0–7.x (API 21..25): N64 для arm64-v8a, KK для 32-битных прошивок.
+         * - Android 2.3–4.4 (API < 21): GB при включённом legacyEngine (< 4.0), иначе KK.
          */
-        fun forApi(api: Int): Engine = KK
+        fun select(api: Int, abi: String, legacyEngine: Boolean = false): Engine = when {
+            api >= 26 -> N64
+            api >= 21 && abi == "arm64-v8a" -> N64
+            legacyEngine && api < 14 -> GB
+            else -> KK
+        }
+
+        fun forApi(api: Int): Engine = if (api >= 26) N64 else KK
         fun byId(id: String?): Engine = entries.firstOrNull { it.id == id } ?: KK
     }
 }

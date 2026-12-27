@@ -184,12 +184,14 @@ data class GuestImage(
 ) {
     val displayVersion: String get() = "Android $release (API $api)"
 
-    /** Движок с учётом выбора пользователя. */
-    fun effective(): GuestImage = copy(engine = when {
-        abi == "arm64-v8a" -> Engine.N64
-        settings.legacyEngine && api < 14 -> Engine.GB
-        else -> Engine.KK
-    })
+    /** Краткая подпись активного режима движка для UI и инспектора. */
+    val engineBadge: String get() = when {
+        engine == Engine.N64 && abi != "arm64-v8a" -> "N64 · 32-bit"
+        else -> engine.id.uppercase()
+    }
+
+    /** Движок с учётом версии Android (в первую очередь), разрядности и выбора пользователя. */
+    fun effective(): GuestImage = copy(engine = Engine.select(api, abi, settings.legacyEngine))
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("release", release).put("api", api)
